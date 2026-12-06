@@ -1,0 +1,59 @@
+# ========================================
+# MariaDB Configuration für SuluCMS
+# ========================================
+
+[mysqld]
+# ========================================
+# Basic Settings
+# ========================================
+bind-address = 0.0.0.0
+
+default_time_zone = '+00:00'
+
+max_allowed_packet = 64M
+
+wait_timeout = 240
+interactive_timeout = 240
+
+# ========================================
+# Character Set
+# ========================================
+character_set_server = utf8mb4
+collation_server = utf8mb4_unicode_ci
+
+# ========================================
+# Performance
+# ========================================
+# InnoDB Buffer Pool
+innodb_buffer_pool_size = 512M
+
+# InnoDB Log Settings
+innodb_flush_log_at_trx_commit = 2
+innodb_log_file_size = 128M
+
+# IO-Kapazität
+innodb_io_capacity = 200
+
+# Connections
+max_connections = 300
+
+# Query Cache
+query_cache_type = 1
+query_cache_size = 32M
+
+# ========================================
+# Optimizer
+# ========================================
+optimizer_search_depth = 0
+optimizer_prune_level = 1
+
+# ========================================
+# Docker Optimierungen
+# ========================================
+skip_name_resolve
+innodb_file_per_table = 1
+
+# ========================================
+# Security
+# ========================================
+sql_mode = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION

@@ -1,0 +1,259 @@
+# ========================================
+# SuluCMS - Nginx + PHP-FPM - docker-compose.yml - START
+# ========================================
+
+services:
+  # ========================================
+  # Nginx (Webserver / Traefik-Einstieg)
+  # ========================================
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-nginx
+    depends_on:
+      php:
+        condition: service_healthy
+    environment:
+      - TZ=${TIMEZONE}
+    networks:
+      - default
+      - ${PROXY_NETWORK}
+    restart: ${RESTART}
+    volumes:
+      - www-data:${WORKING_DIR}:ro
+      - ./configs/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./logs/nginx:/var/log/nginx:rw
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://localhost/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Self-Healing
+      - autoheal=true
+      - autoheal.stop.timeout=10
+      # Traefik
+      - traefik.enable=true
+      - traefik.docker.network=${PROXY_NETWORK}
+      # HTTP Router (-> HTTPS Redirect)
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.entrypoints=web-http
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.middlewares=redirect-to-https@file
+      # HTTPS Router
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure-https
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.certresolver=letsEncrypt
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.passHostHeader=true
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=80
+
+  # ========================================
+  # PHP-FPM (Anwendung)
+  # ========================================
+  php:
+    build:
+      context: .
+      dockerfile: ./configs/dockerfiles/php-fpm
+    image: ${COMPOSE_PROJECT_NAME}-php:latest
+    container_name: ${COMPOSE_PROJECT_NAME}-php
+    depends_on:
+      sql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      # Proxy-Konfiguration (von Symfony/Sulu via trusted_proxies ausgewertet)
+      - TRUSTED_PROXIES=127.0.0.1,REMOTE_ADDR,172.0.0.0/8,192.168.0.0/16,10.0.0.0/8
+      - TRUSTED_HEADERS=x-forwarded-for,x-forwarded-host,x-forwarded-proto,x-forwarded-port
+      - TZ=${TIMEZONE}
+      - PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT}
+      - COMPOSER_ALLOW_SUPERUSER=1
+    networks:
+      - default
+    restart: ${RESTART}
+    volumes:
+      - www-data:${WORKING_DIR}
+      - ./configs/php/sulu.ini:/usr/local/etc/php/conf.d/sulu.ini:ro
+      - ./configs/php/fpm-pool.conf:/usr/local/etc/php-fpm.d/zz-sulu.conf:ro
+      - ./logs/php:/var/log:rw
+    working_dir: ${WORKING_DIR}
+    healthcheck:
+      test: ["CMD-SHELL", "SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET cgi-fcgi -bind -connect 127.0.0.1:9000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Self-Healing
+      - autoheal=true
+      - autoheal.stop.timeout=10
+      # CronJob via zentralem Ofelia-Daemon: Sulu Automation (alle 15 Min, als www-data)
+      - ofelia.enabled=true
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-automation.schedule=0 */15 * * * *
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-automation.user=www-data
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-automation.command=php bin/console sulu:automation:run --env=prod --no-interaction
+
+  # ========================================
+  # Redis (Cache & Sessions)
+  # ========================================
+  redis:
+    image: redis:7-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-redis
+    command: >
+      redis-server
+      --appendonly yes
+      --databases 16
+      --requirepass ${REDIS_PASSWORD}
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --appendfsync everysec
+    environment:
+      - TZ=${TIMEZONE}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: "256M"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      default:
+        aliases:
+          - redis
+          - redis-cache
+    restart: ${RESTART}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - autoheal=true
+      - autoheal.stop.timeout=10
+    volumes:
+      - redis-data:/data
+
+  # ========================================
+  # MariaDB
+  # ========================================
+  sql:
+    image: mariadb:11.8
+    container_name: ${COMPOSE_PROJECT_NAME}-sql
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: "4G"
+    environment:
+      - MYSQL_ROOT_PASSWORD=${SQL_ROOT_PASSWORD}
+      - MYSQL_DATABASE=${SQL_DATABASE}
+      - MYSQL_USER=${SQL_USER}
+      - MYSQL_PASSWORD=${SQL_PASSWORD}
+      - MARIADB_AUTO_UPGRADE=1
+      - MYSQL_CHARSET=utf8mb4
+      - TZ=${TIMEZONE}
+    healthcheck:
+      interval: 10s
+      retries: 20
+      start_period: 30s
+      test: ["CMD-SHELL", "mariadb-admin ping -uroot -p\"${SQL_ROOT_PASSWORD}\" || exit 1"]
+      timeout: 5s
+    networks:
+      default:
+        aliases:
+          - mysql
+    restart: ${RESTART}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Self-Healing (DB braucht laengeren Stop-Timeout fuer sauberes Herunterfahren)
+      - autoheal=true
+      - autoheal.stop.timeout=30
+      # DB-Backup via zentralem shyim-docker-backup Daemon (taeglich 03:00, 5-Feld-Cron)
+      - docker-backup.enable=true
+      - docker-backup.db.type=mysql
+      - docker-backup.db.schedule=0 3 * * *
+      - docker-backup.db.retention=7
+    volumes:
+      - sql-data:/var/lib/mysql
+      - ./configs/sql/custom.cnf:/etc/mysql/mariadb.conf.d/99-custom.cnf:ro
+
+  # ========================================
+  # Backup-Helper (idle) - Ziel fuer den Ofelia HTML-Backup job-exec
+  # ========================================
+  backup-helper:
+    image: alpine:3.21
+    container_name: ${COMPOSE_PROJECT_NAME}-backup-helper
+    command: ["tail", "-f", "/dev/null"]
+    environment:
+      - TZ=${TIMEZONE}
+    networks:
+      - default
+    restart: ${RESTART}
+    volumes:
+      - www-data:${WORKING_DIR}:ro      # Sulu-Code + Media (read-only)
+      - ${BACKUP_PATH}:/backups:rw      # Ziel fuer die HTML-tar-Archive
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # HTML-Backup via Ofelia: alle 6h tar.gz, Retention 7 Tage
+      - ofelia.enabled=true
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-html.schedule=0 0 */6 * * *
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-html.command=sh -c "mkdir -p /backups/${COMPOSE_PROJECT_NAME}/html && tar czf /backups/${COMPOSE_PROJECT_NAME}/html/html-$$(date +%Y%m%d-%H%M%S).tar.gz -C ${WORKING_DIR} . && find /backups/${COMPOSE_PROJECT_NAME}/html -name '*.tar.gz' -mtime +7 -delete"
+
+# ========================================
+# Networks
+# ========================================
+networks:
+  default:
+    driver: bridge
+  traefik_proxy_network:
+    external: true
+    name: ${PROXY_NETWORK}
+
+# ========================================
+# Volumes (named volumes mit bind-Device -> Daten liegen im ./volumes Ordner)
+# Hinweis: ${PWD} -> compose IMMER aus diesem Stack-Verzeichnis starten.
+# ========================================
+volumes:
+  redis-data:
+    driver: local
+    driver_opts:
+      device: ${PWD}/volumes/redis
+      o: bind
+      type: none
+
+  sql-data:
+    driver: local
+    driver_opts:
+      device: ${PWD}/volumes/sql
+      o: bind
+      type: none
+
+  www-data:
+    driver: local
+    driver_opts:
+      device: ${PWD}/volumes/html
+      o: bind
+      type: none
+# ========================================
+# SuluCMS - docker-compose.yml - ENDE
+# ========================================

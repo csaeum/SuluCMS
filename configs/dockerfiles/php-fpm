@@ -1,0 +1,67 @@
+# Dockerfile PHP-FPM für SuluCMS
+FROM php:8.4-fpm-bookworm
+
+ARG WORKDIR=/var/www/html
+ARG USER=www-data
+
+WORKDIR ${WORKDIR}
+
+# install-php-extensions Helper aus dem mlocati-Image übernehmen
+COPY --from=mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/
+
+# System-Dependencies + fcgi (für den FPM-Healthcheck via cgi-fcgi)
+RUN apt-get update && apt-get install -y \
+    git \
+    unzip \
+    curl \
+    libzip-dev \
+    libicu-dev \
+    libpng-dev \
+    libjpeg-dev \
+    libfreetype6-dev \
+    libxml2-dev \
+    libxslt1-dev \
+    libonig-dev \
+    libzstd-dev \
+    libfcgi-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Node.js 20.x LTS + npm (für "npm run build" im Container)
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y nodejs \
+    && npm install -g npm@latest \
+    && rm -rf /var/lib/apt/lists/*
+
+# PHP Extensions für SuluCMS (identisch zum FrankenPHP-Image)
+RUN install-php-extensions \
+    bcmath \
+    exif \
+    gd \
+    intl \
+    mbstring \
+    mysqli \
+    opcache \
+    pdo_mysql \
+    redis \
+    xml \
+    xsl \
+    zip \
+    zstd \
+    @composer
+
+# Composer-Umgebung
+ENV COMPOSER_ALLOW_SUPERUSER=1
+ENV COMPOSER_HOME=/tmp/composer
+ENV COMPOSER_CACHE_DIR=/tmp/composer/cache
+
+# Verzeichnisse + Rechte
+RUN mkdir -p /var/log /tmp/composer/cache \
+    && chown -R ${USER}:${USER} /var/log /tmp/composer ${WORKDIR}
+
+# Hinweis: Der FPM-Master läuft als root, die Worker als www-data (siehe fpm-pool.conf).
+# Für Builds: docker compose exec -u www-data php composer ... / npm ...
+
+EXPOSE 9000
+
+CMD ["php-fpm"]
