@@ -122,3 +122,12 @@ git push origin v2026-12-2
 Details siehe `CICD-Actions.md`.
 
 <!-- README.md - SuluCMS - ENDE -->
+
+## Lizenz
+
+Copyright (C) 2026 Christian Säum – web-seo-consulting.eu
+
+Proprietär – alle Rechte vorbehalten. Es wird keine Nutzungs-, Weitergabe-
+oder Änderungslizenz gewährt. Der Zugriff auf dieses Repository begründet
+kein Nutzungsrecht über den ausdrücklich vereinbarten Zweck hinaus. Details
+siehe Datei [`LICENSE`](LICENSE).
